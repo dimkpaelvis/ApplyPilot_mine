@@ -1838,7 +1838,8 @@ def mark_job(url: str, status: str, reason: str | None = None) -> None:
         _db_retry_execute(conn, """
             UPDATE jobs SET apply_status = 'applied', applied_at = ?,
                            apply_error = NULL, agent_id = NULL,
-                           apply_category = 'applied'
+                           needs_human_reason = NULL, needs_human_url = NULL,
+                           needs_human_instructions = NULL, apply_category = 'applied'
             WHERE url = ?
         """, (now, url))
     else:
@@ -1847,7 +1848,8 @@ def mark_job(url: str, status: str, reason: str | None = None) -> None:
         _db_retry_execute(conn, """
             UPDATE jobs SET apply_status = 'failed', apply_error = ?,
                            apply_attempts = 99, agent_id = NULL,
-                           apply_category = ?
+                           needs_human_reason = NULL, needs_human_url = NULL,
+                           needs_human_instructions = NULL, apply_category = ?
             WHERE url = ?
         """, (error, category, url))
     

@@ -27,7 +27,10 @@ def _make_client(n_models: int = 2):
         ModelEntry(f"fake-model-{i}", "openai_compat", "https://fake.api/v1", "fake-key")
         for i in range(n_models)
     ]
-    with patch("applypilot.llm._build_fallback_chain", return_value=fake_chain):
+    with (
+        patch("applypilot.llm._build_fallback_chain", return_value=fake_chain),
+        patch("applypilot.llm.httpx.Client"),
+    ):
         client = LLMClient(
             base_url="https://fake.api/v1",
             model="fake-model-0",

@@ -35,7 +35,10 @@ def _text(value: Any) -> str:
 
 def _country_terms(country: str) -> tuple[str, ...]:
     key = _text(country)
-    return _COUNTRY_ALIASES.get(key, (key,)) if key else ()
+    for aliases in _COUNTRY_ALIASES.values():
+        if key in aliases:
+            return aliases
+    return (key,) if key else ()
 
 
 def _contains_country(text: str, country: str) -> bool:
@@ -54,30 +57,33 @@ def _profile_country(profile: dict, cfg: dict) -> str:
     ).strip()
 
 
-def _explicit_country_restriction(text: str, candidate_country: str) -> str | None:
-    """Return a different country only when the listing explicitly restricts applicants to it."""
-    countries = list(_COUNTRY_ALIASES)
-    # Add common aliases as candidates, but resolve each back to its canonical name.
-    for canonical, aliases in _COUNTRY_ALIASES.items():
-        for alias in aliases:
-            countries.append(alias)
-    for country in sorted(set(countries), key=len, reverse=True):
-        if _contains_country(text, country) and not _contains_country(text, candidate_country):
-            escaped = re.escape(country)
-            patterns = (
-                rf"(?:must|need to|required to|only|applicants|candidates).{{0,80}}"
-                rf"(?:be based|based|located|reside|live|sit) in (?:the )?{escaped}",
-                rf"(?:remote|work) (?:only )?(?:within|from) (?:the )?{escaped}",
-                rf"(?:{escaped}) (?:residents|based applicants) only",
-            )
-            if any(re.search(pattern, text) for pattern in patterns):
-                canonical = next(
-                    (name for name, aliases in _COUNTRY_ALIASES.items()
-                     if country == name or country in aliases),
-                    country,
-                )
-                return canonical
-    return None
+_COUNTRY_PATTERN = "|".join(
+    re.escape(term)
+    for term in sorted(
+        {term for aliases in _COUNTRY_ALIASES.values() for term in aliases},
+        key=len,
+        reverse=True,
+    )
+)
+_COUNTRY_LIST = (
+    rf"(?:the )?(?:{_COUNTRY_PATTERN})(?![a-z])"
+    rf"(?:(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*/\s*)"
+    rf"(?:the )?(?:{_COUNTRY_PATTERN})(?![a-z]))*"
+)
+_COUNTRY_RESTRICTIONS = (
+    rf"\b(?:must|need to|required to) (?:be )?(?:based|located|reside|live|sit) in (?P<countries>{_COUNTRY_LIST})",
+    rf"\b(?:remote|work) (?:only )?(?:within|from) (?P<countries>{_COUNTRY_LIST})",
+    rf"\b(?P<countries>{_COUNTRY_LIST}) (?:residents|based applicants) only\b",
+    rf"(?:^|[\n:(]|\bremote\s*[-–]?)\s*(?P<countries>{_COUNTRY_LIST}) only\b",
+    rf"\b(?:requires? |must have )?(?:right to work|work authori[sz]ation) in (?P<countries>{_COUNTRY_LIST})",
+)
+_COUNTRY_ACCEPTANCE = (
+    (
+        rf"\b(?:open to|accepting|available to) (?:applicants|candidates) (?:in|from) "
+        rf"(?P<countries>{_COUNTRY_LIST})"
+    ),
+    rf"\b(?:applicants|candidates) (?:can|may) be based in (?P<countries>{_COUNTRY_LIST})",
+)
 
 
 def _years_required(text: str) -> float | None:
@@ -118,30 +124,29 @@ def _evaluate_applicant(job: dict, profile: dict, cfg: dict) -> tuple[str, list[
     if not candidate_country:
         return "unverified", ["candidate_country_not_configured"]
 
-    excluded_country = _explicit_country_restriction(combined, candidate_country)
-    if excluded_country:
-        return "rejected", [f"applicants_restricted_to_{excluded_country.replace(' ', '_')}"]
+    restrictions = [
+        match["countries"]
+        for pattern in _COUNTRY_RESTRICTIONS
+        for match in re.finditer(pattern, combined)
+    ]
+    for countries in restrictions:
+        if not _contains_country(countries, candidate_country):
+            return "rejected", ["explicit_applicant_country_restriction"]
 
-    # A US/other city + Remote is not evidence that UK residents may apply.
-    if _contains_country(location, candidate_country):
+    accepted = restrictions + [
+        match["countries"]
+        for pattern in _COUNTRY_ACCEPTANCE
+        for match in re.finditer(pattern, description)
+    ]
+    if any(_contains_country(countries, candidate_country) for countries in accepted):
+        status = "eligible"
+        reasons.append("explicit_candidate_country_acceptance")
+    elif _contains_country(location, candidate_country):
         status = "eligible"
         reasons.append("candidate_country_present_in_job_location")
     else:
-        acceptance_patterns = (
-            r"(?:remote|work) (?:role )?(?:available|open) to (?:applicants|candidates) in ",
-            r"(?:applicants|candidates) (?:must|can|may) be based in ",
-            r"(?:remote|work) (?:within|from) ",
-            r"(?:open to|accepting) applicants from ",
-        )
-        explicitly_accepted = any(re.search(p, combined) for p in acceptance_patterns) and _contains_country(
-            combined, candidate_country
-        )
-        if explicitly_accepted:
-            status = "eligible"
-            reasons.append("explicit_candidate_country_acceptance")
-        else:
-            status = "unverified"
-            reasons.append("candidate_country_acceptance_not_established")
+        status = "unverified"
+        reasons.append("candidate_country_acceptance_not_established")
 
     timezone_terms = ("must sit in est", "must sit in cst", "must be in est", "must be in cst",
                       "est or cst time zones", "eastern or central time zone")
@@ -149,6 +154,19 @@ def _evaluate_applicant(job: dict, profile: dict, cfg: dict) -> tuple[str, list[
         reasons.append("timezone_constraint_requires_candidate_confirmation")
         if matching.get("timezone_policy", "review") == "reject":
             return "rejected", reasons
+        if status == "eligible":
+            status = "unverified"
+
+    # Remote and part-time listings can still require fixed daytime coverage.
+    if re.search(
+        r"\b(?:must|need to|required to) (?:be available|work|be online|provide coverage)"
+        r"[^.!?\n]{0,35}\b(?:core|business|office|working) hours\b"
+        r"|\b(?:working hours|shift|schedule)\s*[:–-]?\s*"
+        r"(?:0?[89]|1[01])(?::[0-5]\d)?\s*(?:a\.?m\.?)?\s*(?:to|[-–—])\s*"
+        r"(?:1[3-9]|20|[1-8](?::[0-5]\d)?\s*p\.?m\.?)\b",
+        description,
+    ):
+        reasons.append("fixed_daytime_schedule_requires_candidate_confirmation")
         if status == "eligible":
             status = "unverified"
 
@@ -162,7 +180,7 @@ def _evaluate_applicant(job: dict, profile: dict, cfg: dict) -> tuple[str, list[
     if auth_required:
         auth = profile.get("work_authorization", {})
         auth_country = _text(auth.get("country"))
-        if auth_country and _contains_country(combined, auth_country):
+        if auth_country and _contains_country(candidate_country.casefold(), auth_country):
             if auth.get("legally_authorized") is False:
                 return "rejected", reasons + ["work_authorisation_requirement_not_met"]
             if auth.get("legally_authorized") is not True:
