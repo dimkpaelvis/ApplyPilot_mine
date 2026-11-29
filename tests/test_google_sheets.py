@@ -82,3 +82,35 @@ def test_sheets_sync_dry_run_does_not_require_google_credentials(tmp_db, seed_jo
 
     assert result["eligible_rows"] == 1
     assert result["dry_run"] is True
+
+
+def test_sheet_import_validates_the_entire_tab_before_saving(tmp_db, seed_job):
+    from unittest.mock import Mock
+
+    import pytest
+
+    from applypilot.integrations.google_sheets import import_review_decisions
+
+    conn = tmp_db()
+    seed_job(conn, decision_route="manual_review")
+    job_id = conn.execute("SELECT url FROM jobs").fetchone()["url"]
+    approved_row = [job_id, *([""] * 15), "approve"]
+    service = Mock()
+    api = service.spreadsheets.return_value
+    api.get.return_value.execute.return_value = {
+        "sheets": [{"properties": {"title": "Job Review", "sheetId": 1}}]
+    }
+    read = api.values.return_value.get.return_value.execute
+
+    for rows, error in (
+        ([["Unrelated sheet"], approved_row], "unexpected header"),
+        ([HEADERS, approved_row, approved_row], "duplicate Job IDs"),
+    ):
+        read.return_value = {"values": rows}
+        with pytest.raises(RuntimeError, match=error):
+            import_review_decisions(conn=conn, service=service, spreadsheet_id="test")
+        assert conn.execute("SELECT review_decision FROM jobs").fetchone()["review_decision"] is None
+
+    read.return_value = {"values": [HEADERS, approved_row]}
+    assert import_review_decisions(conn=conn, service=service, spreadsheet_id="test")["updated"] == 1
+    assert conn.execute("SELECT review_decision FROM jobs").fetchone()["review_decision"] == "approved"

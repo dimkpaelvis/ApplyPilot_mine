@@ -116,3 +116,36 @@ def test_senior_title_without_explicit_years_requires_review():
     )
     assert result["candidate_suitability"] == "review"
     assert result["decision_route"] == "review_required"
+
+
+def test_us_only_restriction_takes_priority_over_uk_company_location():
+    role = job("Applicants must be based in the US. Our headquarters are in the UK.")
+    result = evaluate_job_match(role, profile(), 9, cfg())
+    assert result["applicant_eligibility"] == "rejected"
+
+
+def test_country_acceptance_is_bound_to_applicant_location():
+    role = job("Open to applicants in Canada. We serve UK clients.", location="Remote")
+    result = evaluate_job_match(role, profile(), 9, cfg())
+    assert result["applicant_eligibility"] == "unverified"
+
+
+def test_multiple_explicit_applicant_countries_can_include_the_uk():
+    role = job("Applicants must be based in Ireland or the UK.", location="Remote")
+    result = evaluate_job_match(role, profile(), 9, cfg())
+    assert result["applicant_eligibility"] == "eligible"
+
+
+def test_right_to_work_for_another_country_does_not_verify_uk_eligibility():
+    role = job("Must have work authorisation. We serve Canadian and Canada-based clients.")
+    candidate = profile()
+    candidate["work_authorization"] = {"country": "Canada", "legally_authorized": True}
+    result = evaluate_job_match(role, candidate, 9, cfg())
+    assert result["applicant_eligibility"] == "unverified"
+
+
+def test_fixed_daytime_shift_requires_review_even_for_remote_contracts():
+    role = job("SQL and Python required. Working hours: 9am–6pm UK time.")
+    result = evaluate_job_match(role, profile(), 9, cfg(enabled=True))
+    assert result["decision_route"] == "review_required"
+    assert "fixed_daytime_schedule" in result["applicant_eligibility_reason"]

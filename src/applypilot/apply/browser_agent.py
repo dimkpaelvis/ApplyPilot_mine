@@ -8,22 +8,60 @@ import json, logging, re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
-from applypilot.config import PROFILE_PATH
-from applypilot.database import get_connection, commit_with_retry
+from applypilot.config import DEFAULTS, PROFILE_PATH
+from applypilot.database import get_connection, write_with_retry
 
 log = logging.getLogger(__name__)
 
+_APPLICATION_GATE = """
+    eligibility = 'eligible'
+    AND eligibility_status = 'eligible'
+    AND applicant_eligibility = 'eligible'
+    AND candidate_suitability = 'suitable'
+    AND lower(coalesce(review_decision, '')) NOT IN ('rejected', 'hold')
+    AND (
+        (decision_route = 'auto_apply_queue' AND auto_apply_qualified = 1)
+        OR (decision_route = 'manual_review' AND lower(coalesce(review_decision, '')) = 'approved')
+    )
+"""
+_PENDING_STATUS = (
+    "(apply_status IS NULL OR apply_status = 'failed') "
+    f"AND coalesce(apply_attempts, 0) < {DEFAULTS['max_apply_attempts']}"
+)
+
+
+def _reserve_submission(conn, job_url: str, application_url: str) -> bool:
+    """Reserve a reviewed job before clicking submit so an uncertain result remains on hold."""
+    cursor = conn.cursor()
+    now = datetime.now(timezone.utc).isoformat()
+    write_with_retry(
+        conn,
+        cursor.execute,
+        f"""
+        UPDATE jobs
+        SET apply_status = 'needs_human', last_attempted_at = ?,
+            apply_attempts = coalesce(apply_attempts, 0) + 1,
+            needs_human_reason = 'submission_confirmation_pending',
+            needs_human_url = ?,
+            needs_human_instructions = 'Check the employer site before retrying.'
+        WHERE url = ? AND {_PENDING_STATUS} AND {_APPLICATION_GATE}
+          AND coalesce(nullif(application_url, ''), url) = ?
+          AND NOT EXISTS (
+              SELECT 1 FROM jobs AS other
+              WHERE other.url != jobs.url
+                AND coalesce(nullif(other.application_url, ''), other.url) = ?
+                AND other.apply_status IN ('applied', 'in_progress', 'needs_human')
+          )
+        """,
+        (now, application_url, job_url, application_url, application_url),
+    )
+    return cursor.rowcount == 1
+
+
 def _load_jobs(limit, min_score, max_age_days, max_score, target_url):
     conn = get_connection()
-    clauses = ["tailored_resume_path IS NOT NULL",
-               "(apply_status IS NULL OR apply_status NOT IN ('applied','in_progress','needs_human'))",
-               "eligibility = 'eligible'",
-               "eligibility_status = 'eligible'",
-               "applicant_eligibility = 'eligible'",
-               "candidate_suitability = 'suitable'",
-               "((decision_route = 'auto_apply_queue' AND auto_apply_qualified = 1) OR "
-               "(decision_route = 'manual_review' AND lower(coalesce(review_decision, '')) = 'approved'))",
-               "COALESCE(fit_score,0) >= ?"]
+    clauses = ["tailored_resume_path IS NOT NULL", _PENDING_STATUS,
+               _APPLICATION_GATE, "COALESCE(fit_score,0) >= ?"]
     params = [min_score]
     if max_score is not None:
         clauses.append("fit_score <= ?"); params.append(max_score)
@@ -180,12 +218,31 @@ def run_browser_apply(limit=1,min_score=8,max_age_days=14,max_score=None,
             submit=page.locator('button[type="submit"], input[type="submit"]')
             if submit.count()!=1:
                 print("Submission control is ambiguous. Nothing submitted."); continue
-            submit.first.click(); page.wait_for_timeout(2500)
-            confirmation=input("Did the employer site confirm successful submission? Type YES to record it: ").strip()
-            if confirmation=="YES":
-                conn=get_connection(); now=datetime.now(timezone.utc).isoformat()
-                conn.execute("UPDATE jobs SET apply_status='applied', applied_at=?, apply_category='applied' WHERE url=?",(now,job["url"]))
-                commit_with_retry(conn); completed+=1; print("Recorded as applied.")
-            else: print("Not marked as applied. Verify the employer portal.")
+            conn = get_connection()
+            if not _reserve_submission(conn, job["url"], url):
+                print("Submission skipped. The review decision or application status has changed.")
+                continue
+            submit.first.click()
+            page.wait_for_timeout(2500)
+            confirmation = input(
+                "Did the employer site confirm successful submission? Type YES to record it: "
+            ).strip()
+            if confirmation == "YES":
+                now = datetime.now(timezone.utc).isoformat()
+                write_with_retry(
+                    conn,
+                    conn.execute,
+                    """
+                    UPDATE jobs
+                    SET apply_status = 'applied', applied_at = ?, apply_category = 'applied',
+                        needs_human_reason = NULL, needs_human_url = NULL, needs_human_instructions = NULL
+                    WHERE url = ?
+                    """,
+                    (now, job["url"]),
+                )
+                completed += 1
+                print("Recorded as applied.")
+            else:
+                print("Submission on hold. Verify the result in the employer portal.")
         context.close(); browser.close()
     return completed
