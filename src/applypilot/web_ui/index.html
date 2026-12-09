@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="applypilot-token" content="__SESSION_TOKEN__">
+  <title>ApplyPilot</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="frame bar"><a class="brand" href="/">Apply<span>Pilot</span></a><span class="connection" id="connection">Connecting</span></div>
+  </header>
+  <main class="frame">
+    <div class="intro">
+      <div><h1>Job workspace</h1><p>Find roles, see why they match, and review each application.</p></div>
+      <div class="search-controls">
+        <button class="task" data-action="Search employer feeds">Search employer feeds</button>
+        <button class="primary task" data-action="Search and rank">Search and rank jobs</button>
+      </div>
+    </div>
+    <section class="metrics" aria-label="Pipeline totals">
+      <div><span>Discovered</span><strong id="total">—</strong></div>
+      <div><span>Scored</span><strong id="scored">—</strong></div>
+      <div><span>CVs prepared</span><strong id="tailored">—</strong></div>
+      <div><span>Applied</span><strong id="applied">—</strong></div>
+    </section>
+    <div id="message" role="status" hidden></div>
+    <section id="review" class="panel review" aria-label="Application approval" hidden></section>
+    <div class="grid">
+      <section class="panel">
+        <div class="section-head"><h2>Ranked jobs</h2><label class="select-label">Show
+          <select id="filter"><option value="all">All jobs</option><option value="review">Ready for review</option>
+            <option value="applied">Applied</option></select>
+        </label></div>
+        <div class="tools">
+          <button class="task" data-action="Score existing jobs">Score existing jobs</button>
+          <button class="task" data-action="Prepare CVs">Prepare CVs</button>
+          <button class="task" data-action="Sync Google Sheets">Sync Sheets</button>
+        </div>
+        <div id="jobs"></div>
+      </section>
+      <section class="panel activity">
+        <div class="section-head"><h2>Run activity</h2><span id="run-status"></span></div>
+        <label class="run-picker">Run <select id="runs" aria-label="Run history"></select></label>
+        <div class="log-head" aria-hidden="true"><span>Time</span><span>Event</span></div>
+        <div id="events"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
