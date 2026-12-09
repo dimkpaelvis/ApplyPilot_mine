@@ -197,6 +197,25 @@ def _normalise_decision(value: Any) -> str | None:
     return VALID_DECISIONS.get(str(value or "").strip().casefold())
 
 
+def _read_review_tab(service, spreadsheet_id: str, tab: str) -> list:
+    rows = service.spreadsheets().values().get(
+        spreadsheetId=spreadsheet_id,
+        range=f"{_quote_tab(tab)}!A1:S",
+    ).execute(num_retries=3).get("values", [])
+    if rows and rows[0] != HEADERS:
+        raise RuntimeError(f"Tab '{tab}' has an unexpected header. Check the review tab layout.")
+
+    seen = set()
+    for row in rows[1:]:
+        job_id = str(row[0]).strip() if row else ""
+        if not job_id:
+            continue
+        if job_id in seen:
+            raise RuntimeError(f"Tab '{tab}' contains duplicate Job IDs. Resolve them before syncing.")
+        seen.add(job_id)
+    return rows
+
+
 def import_review_decisions(conn=None, service=None, spreadsheet_id: str | None = None,
                             tab: str = "Job Review") -> dict:
     """Import reviewer decisions from Q:R into SQLite, preserving notes."""
@@ -204,10 +223,7 @@ def import_review_decisions(conn=None, service=None, spreadsheet_id: str | None 
     service = service or _build_service()
     spreadsheet_id = spreadsheet_id or _spreadsheet_id()
     _ensure_tab(service, spreadsheet_id, tab)
-    values = service.spreadsheets().values().get(
-        spreadsheetId=spreadsheet_id,
-        range=f"{_quote_tab(tab)}!A1:S",
-    ).execute().get("values", [])
+    values = _read_review_tab(service, spreadsheet_id, tab)
 
     changed = 0
     ignored = 0
@@ -266,10 +282,7 @@ def sync_to_sheet(conn=None, service=None, spreadsheet_id: str | None = None,
     spreadsheet_id = spreadsheet_id or _spreadsheet_id()
     sheet_id = _ensure_tab(service, spreadsheet_id, tab)
     quoted = _quote_tab(tab)
-    current = service.spreadsheets().values().get(
-        spreadsheetId=spreadsheet_id,
-        range=f"{quoted}!A1:S",
-    ).execute().get("values", [])
+    current = _read_review_tab(service, spreadsheet_id, tab)
 
     if not current:
         service.spreadsheets().values().update(
@@ -279,11 +292,6 @@ def sync_to_sheet(conn=None, service=None, spreadsheet_id: str | None = None,
             body={"values": [HEADERS]},
         ).execute()
         current = [HEADERS]
-    elif current[0][:len(HEADERS)] != HEADERS:
-        raise RuntimeError(
-            f"Tab '{tab}' has an unexpected header. Rename the tab or back it up before syncing; "
-            "ApplyPilot will not overwrite an unknown sheet layout."
-        )
 
     row_by_url = {}
     for index, existing in enumerate(current[1:], start=2):
@@ -332,7 +340,6 @@ def sync_to_sheet(conn=None, service=None, spreadsheet_id: str | None = None,
                 "range": {
                     "sheetId": sheet_id,
                     "startRowIndex": 1,
-                    "endRowIndex": max(1000, len(current) + len(new_rows) + 1),
                     "startColumnIndex": 16,
                     "endColumnIndex": 17,
                 },

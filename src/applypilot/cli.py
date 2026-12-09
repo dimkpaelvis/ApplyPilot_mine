@@ -709,6 +709,27 @@ def dashboard() -> None:
     open_dashboard()
 
 
+@app.command()
+def web(
+    port: int = typer.Option(8765, min=1, max=65535, help="Local dashboard port."),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the dashboard in your browser."),
+    headless: bool = typer.Option(False, help="Use form previews when running without a desktop."),
+) -> None:
+    """Run the private review and application dashboard."""
+    _bootstrap()
+    from applypilot.web import serve
+
+    serve(port=port, open_browser=open_browser, headless=headless)
+
+
+@app.command("mcp")
+def mcp_server() -> None:
+    """Expose job rankings and run status to Codex over read-only MCP."""
+    from applypilot.web import run_mcp
+
+    run_mcp()
+
+
 # `applypilot human-review` was deleted in plan 5 of the apply UX overhaul.
 # The standalone HITL server (port 7373) duplicated the in-pipeline HITL
 # flow (port 7380+wid), so it was removed. Jobs that get parked as

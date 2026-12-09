@@ -110,3 +110,30 @@ def test_auto_apply_queue_requires_auto_apply_qualification(tmp_db, seed_job, mo
     approved = browser_agent._load_jobs(10, 8, 0, None, None)
     assert len(approved) == 1
     assert approved[0]["url"] == row["url"]
+
+
+def test_submission_reservation_blocks_duplicate_and_preserves_reviewer_veto(tmp_db, seed_job):
+    from applypilot.apply.browser_agent import _reserve_submission
+
+    conn = tmp_db()
+    destination = "https://example.test/apply/123"
+    attributes = {
+        "application_url": destination,
+        "decision_route": "auto_apply_queue",
+        "auto_apply_qualified": 1,
+        "eligibility": "eligible",
+        "eligibility_status": "eligible",
+        "applicant_eligibility": "eligible",
+        "candidate_suitability": "suitable",
+    }
+    first = seed_job(conn, **attributes, review_decision="hold")["url"]
+    duplicate = seed_job(conn, **attributes)["url"]
+
+    assert not _reserve_submission(conn, first, destination)
+    assert _reserve_submission(conn, duplicate, destination)
+    conn.execute("UPDATE jobs SET review_decision = 'approved' WHERE url = ?", (first,))
+    conn.commit()
+    assert not _reserve_submission(conn, first, destination)
+    assert not _reserve_submission(conn, duplicate, destination)
+    status = conn.execute("SELECT apply_status FROM jobs WHERE url = ?", (duplicate,)).fetchone()
+    assert status["apply_status"] == "needs_human"

@@ -36,11 +36,14 @@ applypilot run           # discover > enrich > score > tailor > cover letters
 applypilot run --sync-sheets  # run pipeline, then sync the Google Sheets review queue
 applypilot sheets-test    # verify Google Sheets write access
 applypilot sheets-sync    # sync the review queue and import review decisions
+applypilot web           # local job review, structured logs, and application approval
 applypilot apply         # sequential, human-approved browser assistance
 applypilot track         # scan Gmail for responses and surface action items
 ```
 
 ---
+
+See the [dashboard setup and Codex connection guide](docs/web-dashboard.md) for the browser app.
 
 ## Two Paths
 
